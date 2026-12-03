@@ -128,7 +128,7 @@ def check_expiry(token: str, force_notify: bool = False) -> int | None:
     return left
 
 
-MONTH_SLOTS = {("kurume", "2026-12"): (6, 18)}  # 月限定セットを1日2回（朝・夕方）。2026-12-03 本人指示
+MONTH_SLOTS = {("kurume", "2026-12"): (6, 18), ("chikugo", "2026-12"): (6, 18)}  # 月限定セットを1日2回（朝・夕方）。2026-12-03 本人指示
 MONTH_LATEST_HOUR = 22
 
 
@@ -136,18 +136,23 @@ def slots_for(account: str, today: dt.date) -> tuple[int, ...]:
     return MONTH_SLOTS.get((account, today.strftime("%Y-%m")), (POST_HOUR,))
 
 
-def pick_month(sets: dict, history: list, today: dt.date) -> list[str] | None:
-    """その月専用のセットを、全部出し切るまで重ならないようにランダムで1つ選ぶ。"""
-    ym = today.strftime("%Y-%m")
-    alive = [k for k, v in sets.items() if v.get("month") == ym
-             and (not v.get("expires") or today <= dt.date.fromisoformat(v["expires"]))]
-    if not alive:
-        return None
+def pick_month(sets: dict, history: list, today: dt.date, other: list) -> list[str]:
+    """12月：1日2セットのうち1つは12月専用、もう1つは前からのメニュー紹介。
+    全部出し切るまで重ならないランダム。もう片方の店に今日出たものは選ばない。"""
+    ym, d = today.strftime("%Y-%m"), today.isoformat()
+    alive = {k: v for k, v in sets.items() if v.get("month") in (None, ym)
+             and (not v.get("expires") or today <= dt.date.fromisoformat(v["expires"]))}
+    groups = {"month": [k for k, v in alive.items() if v.get("month")],
+              "menu": [k for k, v in alive.items() if not v.get("month")]}
     used = [k for h in history if h["date"].startswith(ym) for k in h["sets"]]
-    count = {k: used.count(k) for k in alive}
-    pool = [k for k in alive if count[k] == min(count.values())]
-    recent = used[-4:]  # 一周した直後に同じものが続かないように
-    return [random.choice([k for k in pool if k not in recent] or pool)]
+    mine = [k for h in history if h["date"] == d for k in h["sets"]]
+    theirs = {k for h in other if h["date"] == d for k in h["sets"]}
+    left = [g for g, ks in groups.items() if ks and not any(k in ks for k in mine)]
+    pool = groups[random.choice(left)] if left else list(alive)
+    pool = [k for k in pool if k not in theirs and k not in mine] or pool
+    low = min(used.count(k) for k in pool)
+    cand = [k for k in pool if used.count(k) == low]
+    return [random.choice([k for k in cand if k not in used[-6:]] or cand)]
 
 
 def alert_once(acc: dict, text: str) -> None:
@@ -329,7 +334,11 @@ def main() -> int:
             print(f"[INFO] 6:00まで {int(wait)}秒待つ")
             time.sleep(wait)
 
-    chosen = (pick_month(sets, history, today) if len(slots) > 1 else None) or pick(sets, history, today)
+    if len(slots) > 1:
+        oacc = ACCOUNTS["chikugo" if args.account == "kurume" else "kurume"]
+        chosen = pick_month(sets, history, today, load(BASE / oacc["history"], []))
+    else:
+        chosen = pick(sets, history, today)
     print("[INFO] 選んだセット:", ", ".join(f"{k}（{sets[k]['title']}）" for k in chosen))
     if args.dry_run:
         for k in chosen:
