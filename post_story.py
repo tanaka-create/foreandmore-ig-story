@@ -128,10 +128,42 @@ def check_expiry(token: str, force_notify: bool = False) -> int | None:
     return left
 
 
+MONTH_SLOTS = {("kurume", "2026-12"): (6, 18)}  # 月限定セットを1日2回（朝・夕方）。2026-12-03 本人指示
+MONTH_LATEST_HOUR = 22
+
+
+def slots_for(account: str, today: dt.date) -> tuple[int, ...]:
+    return MONTH_SLOTS.get((account, today.strftime("%Y-%m")), (POST_HOUR,))
+
+
+def pick_month(sets: dict, history: list, today: dt.date) -> list[str] | None:
+    """その月専用のセットを、全部出し切るまで重ならないようにランダムで1つ選ぶ。"""
+    ym = today.strftime("%Y-%m")
+    alive = [k for k, v in sets.items() if v.get("month") == ym
+             and (not v.get("expires") or today <= dt.date.fromisoformat(v["expires"]))]
+    if not alive:
+        return None
+    used = [k for h in history if h["date"].startswith(ym) for k in h["sets"]]
+    count = {k: used.count(k) for k in alive}
+    pool = [k for k in alive if count[k] == min(count.values())]
+    recent = used[-4:]  # 一周した直後に同じものが続かないように
+    return [random.choice([k for k in pool if k not in recent] or pool)]
+
+
+def alert_once(acc: dict, text: str) -> None:
+    """つながらないときのLINEは1日1回だけ。"""
+    mark = BASE / f"alert_{acc['username']}.txt"
+    today = now().date().isoformat()
+    if mark.exists() and mark.read_text().strip() == today:
+        return
+    mark.write_text(today)
+    line_notify(text)
+
+
 def pick(sets: dict, history: list, today: dt.date) -> list[str]:
     recent = {k for h in history[-AVOID_DAYS:] for k in h["sets"]}
     alive = [k for k, v in sets.items()
-             if not v.get("expires") or today <= dt.date.fromisoformat(v["expires"])]
+             if not v.get("month") and (not v.get("expires") or today <= dt.date.fromisoformat(v["expires"]))]
     # キャンペーン中のセットは、直近CAMPAIGN_EVERY投稿日に出ていなければ優先して出す
     camp_recent = {k for h in history[-(CAMPAIGN_EVERY - 1):] for k in h["sets"]}
     camp = [k for k in alive if sets[k].get("campaign") and k not in camp_recent]
@@ -205,7 +237,7 @@ def connect(acc: dict) -> tuple[str, str]:
     try:
         me = api("GET", user_id, token, fields="username")
     except Exception as exc:
-        line_notify(f"⚠️ フォア＆モア{acc['label']}店のストーリー自動投稿が止まりました\nInstagramにつながりませんでした（鍵の期限切れの可能性があります）。\n{exc}\n\n{RENEW_HOWTO}")
+        alert_once(acc, f"⚠️ フォア＆モア{acc['label']}店のストーリー自動投稿が止まりました\nInstagramにつながりませんでした（鍵の期限切れの可能性があります）。\n{exc}\n\n{RENEW_HOWTO}")
         raise
     if me.get("username") != EXPECTED_USERNAME:
         raise SystemExit(f"[ERROR] 接続先が違う: {me.get('username')}")
@@ -269,8 +301,9 @@ def main() -> int:
     history = load(HISTORY, [])
 
     # 今日の分が途中で止まっていたら、残りの枚数だけ続きから出す
-    todays = next((h for h in history if h["date"] == today.isoformat()), None)
-    if todays:
+    todays_all = [h for h in history if h["date"] == today.isoformat()]
+    slots = slots_for(args.account, today)
+    for todays in todays_all:
         files = [f for k in todays["sets"] for f in sets[k]["files"]]
         if todays.get("posted", len(files)) < len(files) and not args.dry_run:
             return resume(acc, todays, files, history)
@@ -279,11 +312,13 @@ def main() -> int:
         if t.weekday() == 6:
             print("[SKIP] 日曜は投稿しない")
             return 0
-        if any(h["date"] == today.isoformat() for h in history):
+        due = max(1, sum(t.hour >= h for h in slots))
+        if len(todays_all) >= due:
             print("[SKIP] 今日はもう投稿済み")
             return 0
-        if t.hour >= LATEST_HOUR:
-            print(f"[SKIP] {LATEST_HOUR}時を過ぎたので今日は出さない")
+        latest = MONTH_LATEST_HOUR if len(slots) > 1 else LATEST_HOUR
+        if t.hour >= latest:
+            print(f"[SKIP] {latest}時を過ぎたので今日は出さない")
             return 0
         start = t.replace(hour=POST_HOUR, minute=0, second=0, microsecond=0)
         wait = (start - t).total_seconds()
@@ -294,7 +329,7 @@ def main() -> int:
             print(f"[INFO] 6:00まで {int(wait)}秒待つ")
             time.sleep(wait)
 
-    chosen = pick(sets, history, today)
+    chosen = (pick_month(sets, history, today) if len(slots) > 1 else None) or pick(sets, history, today)
     print("[INFO] 選んだセット:", ", ".join(f"{k}（{sets[k]['title']}）" for k in chosen))
     if args.dry_run:
         for k in chosen:

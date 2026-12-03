@@ -8,6 +8,7 @@ on:
     - cron: '40 20 * * 0-5'   # 05:40 JST（月〜土）
     - cron: '10 22 * * 0-5'   # 07:10 JST 予備
     - cron: '10 0 * * 1-6'    # 09:10 JST 予備
+    - cron: '25 1-12 * * 1-6'  # 10〜21時台 毎時。12月の2セット目（18時〜）と遅延の予備
   workflow_dispatch:
     inputs:
       account:
@@ -61,6 +62,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add history.json 2>/dev/null || true
+          git add alert_*.txt 2>/dev/null || true
           git diff --staged --quiet && exit 0
           git commit -m "ストーリー投稿 $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
           git push origin main || (git pull --rebase origin main && git push origin main)
@@ -97,6 +99,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add history_chikugo.json 2>/dev/null || true
+          git add alert_*.txt 2>/dev/null || true
           git diff --staged --quiet && exit 0
           git commit -m "筑後ストーリー投稿 $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
           git push origin main || (git pull --rebase origin main && git push origin main)
